@@ -131,13 +131,17 @@ function makeButton(className: string, click: () => void): HTMLElement {
     : shape('button', { type: 'button', class: className }, true);
   button.addEventListener('click', click);
   if (div) {
+    // Space presses on its release, when it was pressed here too.
+    let space = false;
     button.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') click();
+      if (event.key === 'Enter' && !event.isComposing) click();
+      if (event.key === ' ') space = true;
       // No page scroll for Space.
       if (event.key === ' ' || event.key === 'Enter') event.preventDefault();
     });
     button.addEventListener('keyup', (event) => {
-      if (event.key === ' ') click();
+      if (event.key === ' ' && space) click();
+      if (event.key === ' ') space = false;
     });
   }
   return button;
@@ -222,11 +226,11 @@ function edges(list: HTMLElement): void {
  */
 function order(event: ToggleEvent): void {
   const target = event.target as Element;
-  for (const stack of stacks.values()) {
-    if (target === stack.region) stack.under = false;
-    else if (event.newState === 'open' && target.hasAttribute('popover'))
-      stack.under = true;
-  }
+  const own = [...stacks.values()].find(({ region }) => region === target);
+  // Another stack's region raised: no menu over this one.
+  if (own) own.under = false;
+  else if (event.newState === 'open' && target.hasAttribute('popover'))
+    for (const stack of stacks.values()) stack.under = true;
 }
 
 /**
@@ -273,7 +277,10 @@ function ownStack(container: Element): Stack {
     stack.region.remove();
     shown = shown.filter((entry) => {
       const gone = entry.stack === stack && !!entry.item.parentElement;
-      if (gone) entry.end();
+      if (gone) {
+        entry.end();
+        watch?.unobserve(entry.item);
+      }
       return !gone;
     });
   }
@@ -448,16 +455,25 @@ function arrive(): void {
   if (!entries.length) return;
   // Each into its stack (made again if its region left the page meanwhile), at the
   // start, where `--notify-flow` puts it.
-  for (const entry of entries) {
+  // A container that left the page before the frame: the message goes with it, or it
+  // would wait unseen (and hold a sequential line).
+  const placed = entries.filter((entry) => {
+    if (entry.stack.container.isConnected) return true;
+    shown = shown.filter((other) => other !== entry);
+    entry.end();
+    return false;
+  });
+  if (config.sequential && placed.length < entries.length) shown[0]?.sync();
+  for (const entry of placed) {
     entry.stack = ownStack(entry.stack.container);
     entry.stack.list.prepend(entry.item);
   }
-  const touched = new Set(entries.map(({ stack }) => stack));
+  const touched = new Set(placed.map(({ stack }) => stack));
   // An earlier toast's removal may have closed it since.
   for (const stack of touched) setOpen(stack, true);
   // What each grows to, moving the stack smoothly: CSS can't animate to `auto`.
-  const heights = entries.map(({ item }) => item.scrollHeight);
-  for (const entry of entries) entry.arrived();
+  const heights = placed.map(({ item }) => item.scrollHeight);
+  for (const entry of placed) entry.arrived();
   // A glow falls downwards, so the lower message must paint over the upper. Prepending
   // gives that in `column`; `column-reverse` shows the DOM upside down, so it needs this.
   const up = new Map(
@@ -469,7 +485,7 @@ function arrive(): void {
   for (const { list } of touched)
     if (!list.matches(':hover') && !list.contains(document.activeElement))
       list.scrollTop = 0;
-  entries.forEach((entry, at) => {
+  placed.forEach((entry, at) => {
     const { item, stack } = entry;
     item.style.setProperty('--mm-notify-height', `${String(heights[at])}px`);
     if (up.get(stack)) item.style.zIndex = String(++depth);
@@ -499,7 +515,7 @@ export function toast(
       shown.find(
         (e) =>
           e.key === `${kind} ${text}` &&
-          e.stack === stack &&
+          e.stack.container === container &&
           !e.item.querySelector('.mm-notify-bar')
       )
     : undefined;

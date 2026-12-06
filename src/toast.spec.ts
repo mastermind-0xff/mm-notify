@@ -2952,3 +2952,87 @@ describe('uxp: no childElementCount', () => {
     }
   });
 });
+
+describe('uxp: review fixes', () => {
+  const dialog = (): HTMLElement => {
+    const box = document.createElement('dialog');
+    document.body.append(box);
+    return box;
+  };
+
+  it('closes a message whose container left before its frame, freeing a sequential line', () => {
+    configure({ sequential: true });
+    const box = dialog();
+    const lost = toast('Lost', 'neutral', { container: box, timeoutMs: 0 });
+    box.remove();
+    const next = toast('Next', 'neutral', { timeoutMs: 1000 });
+    nextFrame();
+    expect(lost.closed).toBe(true);
+    expect(box.querySelector('.mm-notify')).toBeNull();
+    vi.advanceTimersByTime(1000);
+    expect(next.closed).toBe(true);
+  });
+
+  it('lets go of the messages of a dropped stack in the ResizeObserver', async () => {
+    const observed = new Set<Element>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(element: Element): void {
+          observed.add(element);
+        }
+        unobserve(element: Element): void {
+          observed.delete(element);
+        }
+        disconnect(): void {
+          observed.clear();
+        }
+      }
+    );
+    await load();
+    const box = dialog();
+    toast('Inside', 'neutral', { container: box });
+    nextFrame();
+    box.remove();
+    toast('Page');
+    nextFrame();
+    expect([...observed]).toEqual([list(), items()[0]]);
+  });
+
+  it('merges a repeat waiting for its frame after its stack was made again', () => {
+    toast('First');
+    nextFrame();
+    document.body.replaceChildren();
+    const one = toast('Twice');
+    nextFrame();
+    document.body.replaceChildren();
+    toast('Other');
+    expect(toast('Twice')).not.toBe(one); // closed with its region
+    const waiting = toast('Again');
+    expect(toast('Again')).toBe(waiting);
+  });
+
+  it('keeps one popover stack from raising another', () => {
+    const box = dialog();
+    toast('Page');
+    toast('Box', 'neutral', { container: box });
+    nextFrame();
+    const toggle = vi.spyOn(HTMLElement.prototype, 'togglePopover');
+    toast('Page 2');
+    toast('Box 2', 'neutral', { container: box });
+    // Opened, never closed to be raised.
+    expect(toggle.mock.calls.every(([open]) => open !== false)).toBe(true);
+  });
+
+  it('presses a div only by a Space pressed on it, not while composing', () => {
+    configure({ buttons: 'div' });
+    const one = toast('One');
+    nextFrame();
+    const cross = document.querySelector<HTMLElement>('.mm-notify-close')!;
+    cross.dispatchEvent(new KeyboardEvent('keyup', { key: ' ' }));
+    cross.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', isComposing: true })
+    );
+    expect(one.closed).toBe(false);
+  });
+});
