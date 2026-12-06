@@ -102,6 +102,7 @@ Options:
 | `timeoutMs`  | by kind             | Milliseconds on screen. `0` or `Infinity` keeps it until closed.         |
 | `announce`   | `true`              | `false`: not read out when it appears, when a status line says the same. |
 | `closeLabel` | `Close the message` | The close button's label.                                                |
+| `container`  | `document.body`     | Where its stack lives: one stack per container, see "Adobe UXP".         |
 
 - Default durations: success and neutral 5 s, alert 8 s, error 10 s. Nothing stays
   until closed unless asked: `timeoutMs: 0` or `Infinity`, or the same in
@@ -358,6 +359,11 @@ export { flash, showFlash, toast } from '@mmutils/notify';
 | `sequential`    | `false`             | One timer at a time, see below.                                              |
 | `logLines`      | `100`               | How many lines a message's log keeps (`log()`), at least 1; `Infinity`: all. |
 | `injectCss`     | `true`              | `false` when the page loads the CSS itself, see "The CSS".                   |
+| `layer`         | `'popover'`         | `'fixed'`: a plain fixed element, no popover. See "Adobe UXP".               |
+| `compat`        | `'none'`            | `'uxp'`: CSS that Adobe UXP draws, the same look elsewhere.                  |
+| `buttons`       | `'button'`          | `'div'`: `<div role="button" tabindex="0">`, Enter and Space press it.       |
+| `motion`        | `true`              | `false`: nothing animates, a closed message goes at once.                    |
+| `env`           | none                | `'uxp'`: the four above for UXP; options in the same call win.               |
 
 **`sequential`:** normally every message counts down at once. With `true` one timer
 runs at a time, oldest message first: three messages of 5 s close at 5, 10 and 15 s. A
@@ -471,6 +477,45 @@ the messages sits above them until the next message, which raises the region aga
 with a high `z-index`: it still sits above a sticky header but can end up under a
 popover or dialog. The CSS has no nesting and uses `transform` for the same browsers.
 
+## Adobe UXP (and other hosts without popover)
+
+Adobe UXP (panels and dialogs of After Effects, Photoshop and others) runs the package's
+JavaScript as it is, but has no popover, draws every `<button>` itself, drops `inset`,
+`min()` and flex `gap`, neither scales nor turns a pseudo-element, and has no
+animations or transitions. Its dialogs are windows of their own: a stack in the body
+never shows over them. One line turns on what it needs, before the first message:
+
+```js
+configure({ env: 'uxp' }); // layer: 'fixed', compat: 'uxp', buttons: 'div', motion: false
+toast('Saved', 'success'); // in the panel
+toast('Saved', 'success', { container: dialog }); // in that dialog's window
+```
+
+- `container` puts a message's stack in that element, one stack per container, made on
+  its first message. When the container leaves the page (a dialog closed), its messages
+  are closed and its stack is dropped; the next message makes a new one. Repeats and
+  Clear all count within a stack; `sequential` runs over all of them, oldest first. In a
+  browser, a modal `<dialog>` as the container shows its messages above the dialog.
+- `layer: 'fixed'` never sets `popover`: the region is a fixed element with a high
+  `z-index`, as in browsers without popover.
+- `compat: 'uxp'` adds the class `mm-notify-uxp` to the region. The rules under it place
+  the region by its four sides, cap its width with `max-width` instead of `min()`, space
+  icon, text and cross with margins, fill the progress bar by width and draw the cross
+  as an SVG. In a browser they draw the same boxes as the default (a browser test
+  compares them).
+- `buttons: 'div'` makes the cross and Clear all `<div role="button" tabindex="0">`:
+  the same name, focus and click; Enter presses on its press, Space on its release.
+- `motion: false` adds the class `mm-notify-still`: no animation or transition, and a
+  closed message is removed at once instead of after 0.35 s.
+- The region's options are read when its stack is made: set them before the first
+  message. Without any of them, the package, its markup and its default CSS rules are
+  as before.
+
+What UXP draws was measured in After Effects (Beta) 27.1 with UXP 9.5; the package's
+own tests run in browsers. Not drawn in UXP whatever the options: the glow
+(`box-shadow`; a site can add a `border` in its CSS), the edge fades (`mask-image`).
+Not measured there: screen readers, a real keyboard focus.
+
 ## The CSS as a string
 
 `@mmutils/notify/css` exports `css`, the minified string the package injects, for a site
@@ -489,8 +534,8 @@ What a page pays, bundled by esbuild and minified for the browsers above:
 
 | What                      | Minified | Gzip | Brotli |
 | ------------------------- | -------- | ---- | ------ |
-| The package, with its CSS | 12816    | 4851 | 4340   |
-| `toast` alone             | 12334    | 4634 | 4148   |
+| The package, with its CSS | 15489    | 5654 | 5072   |
+| `toast` alone             | 14908    | 5404 | 4860   |
 | Eager: `hasFlash`         | 115      | 123  | 119    |
 | Imported, not used        | 0        | 20   | 1      |
 
@@ -499,7 +544,7 @@ The progress bar and the log are part of the one entry, not a separate one: a sp
 keep the main entry near 3.8 KB but cost about 1 KB more wherever they are used.
 
 In a clone of the repository, `npm run size` measures this, fails above the budgets
-(5000 B for the package, a guard against accidental growth; 200 B for the eager check)
+(6000 B for the package, a guard against accidental growth; 200 B for the eager check)
 or when the eager code would load another chunk, and imports the built files on Node.
 
 ## Examples

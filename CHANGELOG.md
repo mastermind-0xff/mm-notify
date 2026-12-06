@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0
+
+Options for hosts without popover, first of all Adobe UXP (panels and dialogs of After
+Effects and others). All of them are off by default: without them, the markup, the
+behavior and the default CSS rules are as in 0.1.0.
+
+- `toast(text, kind, { container })`: where the message's stack lives, one stack per
+  container (default: the page's body). A dialog, a window of its own in UXP, shows the
+  messages put in it. A stack whose container left the page is dropped with its
+  messages. Repeats and Clear all count within a stack.
+- `configure({ layer: 'fixed' })`: a plain fixed element, never a popover.
+- `configure({ compat: 'uxp' })`: CSS that UXP draws, under the region's class
+  `mm-notify-uxp`: the four sides instead of `inset`, `max-width` instead of `min()`,
+  margins instead of flex `gap`, the progress bar filled by width, the cross as an SVG.
+  The same look in browsers.
+- `configure({ buttons: 'div' })`: the cross and Clear all as
+  `<div role="button" tabindex="0">`, pressed by Enter and Space.
+- `configure({ motion: false })`: no animation or transition (class `mm-notify-still`),
+  a closed message goes at once.
+- `configure({ env: 'uxp' })`: the four above; options in the same call win.
+- Counting by `children.length`, not `childElementCount`, which UXP lacks: there a
+  message's log was never trimmed to `logLines`.
+- Size: about 5.7 KB gzip with the CSS (was 4.9 KB); the size guard is 6000 B.
+
 ## 0.1.0
 
 First release. Small on-page notifications that cost nothing until the first
