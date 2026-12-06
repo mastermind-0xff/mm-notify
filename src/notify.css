@@ -377,3 +377,79 @@
     background: CanvasText;
   }
 }
+
+/* `configure({ compat: 'uxp' })`: the same look in what Adobe UXP draws. It drops
+   `inset` and `min()`, has no flex `gap`, and neither scales nor turns a pseudo-element:
+   sides, a max-width, margins, a fill by width and an SVG cross (toast.ts adds it). */
+.mm-notify-region.mm-notify-uxp {
+  top: var(--notify-top, 1rem);
+  right: var(--notify-right, auto);
+  bottom: var(--notify-bottom, auto);
+  left: var(--notify-left, 50%);
+  width: var(--notify-width, calc(100% - 2rem));
+  max-width: var(--notify-width, 32rem);
+}
+
+.mm-notify-uxp .mm-notify {
+  gap: 0;
+}
+
+.mm-notify-uxp .mm-notify > svg,
+.mm-notify-uxp .mm-notify p {
+  margin-right: 0.75rem;
+}
+
+.mm-notify-uxp .mm-notify-bar,
+.mm-notify-uxp .mm-notify-log {
+  margin-top: 0.75rem;
+}
+
+.mm-notify-uxp .mm-notify-close::before,
+.mm-notify-uxp .mm-notify-close::after {
+  content: none;
+}
+
+.mm-notify-uxp .mm-notify-close svg {
+  display: block;
+  margin: 0.375rem;
+  stroke-width: 2;
+  stroke-linecap: butt;
+}
+
+.mm-notify-uxp .mm-notify-bar::before,
+.mm-notify-uxp .mm-notify-bar::after {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.mm-notify-uxp .mm-notify-bar::after {
+  right: auto;
+  width: calc(var(--mm-notify-value, 0) * 100%);
+  transform: none;
+  transition-property: width;
+}
+
+.mm-notify-uxp .mm-notify-bar:not([aria-valuenow])::after {
+  right: 60%;
+  width: auto;
+}
+
+/* `configure({ motion: false })`: nothing moves (Adobe UXP has neither animations nor
+   transitions); toast.ts removes a closed message at once. After the UXP rules: the
+   still bar wins over theirs. */
+.mm-notify-still .mm-notify,
+.mm-notify-still .mm-notify-list,
+.mm-notify-still .mm-notify-clear,
+.mm-notify-still .mm-notify-close,
+.mm-notify-still .mm-notify-bar::after {
+  animation: none;
+  transition: none;
+}
+
+.mm-notify-still .mm-notify-bar:not([aria-valuenow])::after {
+  right: 0;
+  opacity: 0.5;
+  transform: none;
+}

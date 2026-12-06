@@ -29,7 +29,43 @@ export interface NotifyConfig {
    * before has closed, so a message that stays until closed holds those behind it.
    */
   readonly sequential?: boolean;
+  /**
+   * `'popover'` (default): the stack is a manual popover, in the top layer over
+   * open menus. `'fixed'`: a plain fixed element, for hosts without popover
+   * (Adobe UXP). Read when a stack is created: set it before the first message.
+   */
+  readonly layer?: 'popover' | 'fixed';
+  /**
+   * `'uxp'`: CSS that Adobe UXP draws (sides instead of `inset`, margins instead
+   * of `gap`, no `min()`, the bar filled by width, the cross as an SVG), the same
+   * look elsewhere. Default: none. Read when a stack is created.
+   */
+  readonly compat?: 'uxp' | 'none';
+  /**
+   * `'button'` (default): `<button>` elements. `'div'`: `<div role="button"
+   * tabindex="0">` taking Enter and Space, for hosts that draw every `<button>`
+   * themselves (Adobe UXP).
+   */
+  readonly buttons?: 'button' | 'div';
+  /**
+   * Off: no animation or transition, and a closed message goes at once (Adobe
+   * UXP has neither). Default on. Read when a stack is created.
+   */
+  readonly motion?: boolean;
+  /**
+   * A preset: `'uxp'` is `layer: 'fixed'`, `compat: 'uxp'`, `buttons: 'div'`,
+   * `motion: false`; options given in the same call win. Where each stack goes
+   * stays per message (`toast(text, kind, { container })`).
+   */
+  readonly env?: 'uxp';
 }
+
+const UXP = {
+  layer: 'fixed',
+  compat: 'uxp',
+  buttons: 'div',
+  motion: false,
+} as const;
 
 /**
  * The current values (package internal). Neither these nor `durations` have a
@@ -53,13 +89,17 @@ export const config = {
   logLines: 100,
   repeats: false,
   sequential: false,
-} as Required<Omit<NotifyConfig, 'durations'>> & {
+  layer: 'popover',
+  compat: 'none',
+  buttons: 'button',
+  motion: true,
+} as Required<Omit<NotifyConfig, 'durations' | 'env'>> & {
   durations: Record<ToastKind, number>;
 };
 
 /** Changes the defaults. Only the given values change. */
 export function configure(options: NotifyConfig): void {
-  const { durations, ...rest } = options;
-  Object.assign(config, rest);
+  const { durations, env, ...rest } = options;
+  Object.assign(config, env === 'uxp' ? UXP : {}, rest);
   Object.assign(config.durations, durations);
 }

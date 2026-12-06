@@ -1281,12 +1281,12 @@ describe('toast: the scrolling stack and its fades', () => {
 
   it('watches the list and each message with one ResizeObserver, for the fades', async () => {
     const observed = new Set<Element>();
-    const calls: (() => void)[] = [];
+    const calls: ((records: { target: Element }[]) => void)[] = [];
     let made = 0;
     vi.stubGlobal(
       'ResizeObserver',
       class {
-        constructor(callback: () => void) {
+        constructor(callback: (records: { target: Element }[]) => void) {
           made += 1;
           calls.push(callback);
         }
@@ -1307,7 +1307,11 @@ describe('toast: the scrolling stack and its fades', () => {
     const one = items()[0]!;
     expect([...observed]).toEqual([list(), one]);
     // A message that grows past the room: the observer's call brings the fade.
-    calls[0]!();
+    calls[0]!([
+      { target: one },
+      { target: list() },
+      { target: document.createElement('div') },
+    ]);
     expect(fades()).toEqual(['mm-notify-below']);
     closeButton('One').click();
     vi.advanceTimersByTime(350);
@@ -2726,5 +2730,225 @@ describe('perf: layouts forced by reading after a change', () => {
       })
     ).toBe(1);
     expect(texts()).toEqual(['Step 99']);
+  });
+});
+
+describe('uxp: the defaults stay as they were', () => {
+  it('makes a popover region of buttons in the body, with no extra class', () => {
+    toast('One').progress(0.5);
+    nextFrame();
+    expect(region().parentElement).toBe(document.body);
+    expect(region().className).toBe('mm-notify-region');
+    expect(region().getAttribute('popover')).toBe('manual');
+    expect(clearAll().tagName).toBe('BUTTON');
+    expect(closeButton('One').tagName).toBe('BUTTON');
+    expect(closeButton('One').childElementCount).toBe(0);
+    // Still removed after the transition, not at once.
+    closeButton('One').click();
+    expect(items()).toHaveLength(1);
+    vi.advanceTimersByTime(350);
+    expect(items()).toHaveLength(0);
+  });
+});
+
+describe('uxp: container', () => {
+  const dialog = (): HTMLElement => {
+    const box = document.createElement('dialog');
+    document.body.append(box);
+    return box;
+  };
+
+  it('puts the stack in the given element, one stack per container', () => {
+    const box = dialog();
+    toast('In the page');
+    toast('In the dialog', 'neutral', { container: box });
+    nextFrame();
+    const regions = document.querySelectorAll('.mm-notify-region');
+    expect(regions).toHaveLength(2);
+    expect(regions[0]!.parentElement).toBe(box);
+    expect(regions[1]!.parentElement).toBe(document.body);
+    expect(box.querySelector('p')!.textContent).toBe('In the dialog');
+    toast('Again', 'neutral', { container: box });
+    nextFrame();
+    expect(box.querySelectorAll('.mm-notify-region')).toHaveLength(1);
+    expect(box.querySelectorAll('.mm-notify')).toHaveLength(2);
+  });
+
+  it('repeats and clears all within its own stack', () => {
+    configure({ clearAllFrom: 2 });
+    const box = dialog();
+    const page = toast('Same');
+    const there = toast('Same', 'neutral', { container: box });
+    expect(there).not.toBe(page);
+    expect(toast('Same', 'neutral', { container: box })).toBe(there);
+    nextFrame();
+    const pageClear = document.body.querySelector<HTMLElement>(
+      ':scope > .mm-notify-region .mm-notify-clear'
+    )!;
+    const boxClear = box.querySelector<HTMLElement>('.mm-notify-clear')!;
+    expect(boxClear.classList).toContain('mm-notify-out');
+    toast('Other', 'neutral', { container: box });
+    nextFrame();
+    expect(boxClear.classList).not.toContain('mm-notify-out');
+    expect(pageClear.classList).toContain('mm-notify-out');
+    boxClear.click();
+    expect(there.closed).toBe(true);
+    expect(page.closed).toBe(false);
+  });
+
+  it('drops a stack whose container left the page, and makes it again', async () => {
+    const box = dialog();
+    const gone = toast('Before', 'neutral', { container: box });
+    nextFrame();
+    box.remove();
+    toast('Page');
+    expect(gone.closed).toBe(true);
+    await expect(gone.whenClosed).resolves.toBeUndefined();
+    document.body.append(box);
+    toast('After', 'neutral', { container: box });
+    nextFrame();
+    expect(box.querySelectorAll('.mm-notify-region')).toHaveLength(1);
+    expect(box.querySelector('p')!.textContent).toBe('After');
+  });
+});
+
+describe('uxp: layer fixed', () => {
+  it('never makes a popover, nor opens one', () => {
+    configure({ layer: 'fixed' });
+    const toggle = vi.spyOn(HTMLElement.prototype, 'togglePopover');
+    toast('One').close();
+    nextFrame();
+    vi.advanceTimersByTime(350);
+    toast('Two');
+    nextFrame();
+    expect(region().hasAttribute('popover')).toBe(false);
+    expect(toggle).not.toHaveBeenCalled();
+    expect(texts()).toEqual(['Two']);
+  });
+});
+
+describe('uxp: compat', () => {
+  it('marks the region and draws the cross as an SVG', () => {
+    configure({ compat: 'uxp' });
+    toast('One');
+    nextFrame();
+    expect(region().classList).toContain('mm-notify-uxp');
+    const cross = closeButton('One').querySelector('svg')!;
+    expect(cross.getAttribute('aria-hidden')).toBe('true');
+    expect(cross.querySelector('path')!.getAttribute('d')).toBeTruthy();
+  });
+});
+
+describe('uxp: buttons as divs', () => {
+  const press = (
+    element: Element,
+    type: string,
+    key: string
+  ): KeyboardEvent => {
+    const event = new KeyboardEvent(type, { key, cancelable: true });
+    element.dispatchEvent(event);
+    return event;
+  };
+  const cross = (text: string): HTMLElement =>
+    showing()
+      .find((item) => item.querySelector('p')!.textContent === text)!
+      .querySelector<HTMLElement>('.mm-notify-close')!;
+
+  it('are focusable buttons by role, with their label', () => {
+    configure({ buttons: 'div', clearAllFrom: 1 });
+    toast('One');
+    nextFrame();
+    for (const button of [cross('One'), clearAll()]) {
+      expect(button.tagName).toBe('DIV');
+      expect(button.getAttribute('role')).toBe('button');
+      expect(button.tabIndex).toBe(0);
+    }
+    expect(cross('One').getAttribute('aria-label')).toBe('Close the message');
+    expect(clearAll().textContent).toBe('Clear all');
+    cross('One').click();
+    expect(showing()).toHaveLength(0);
+  });
+
+  it('take Enter on its press and Space on its release', () => {
+    configure({ buttons: 'div' });
+    const one = toast('One');
+    const two = toast('Two');
+    nextFrame();
+    expect(press(cross('One'), 'keydown', 'Enter').defaultPrevented).toBe(true);
+    expect(one.closed).toBe(true);
+    const second = cross('Two');
+    expect(press(second, 'keydown', ' ').defaultPrevented).toBe(true);
+    expect(two.closed).toBe(false);
+    press(second, 'keyup', ' ');
+    expect(two.closed).toBe(true);
+    // Other keys do nothing.
+    const three = toast('Three');
+    nextFrame();
+    expect(press(cross('Three'), 'keydown', 'a').defaultPrevented).toBe(false);
+    press(cross('Three'), 'keyup', 'Enter');
+    expect(three.closed).toBe(false);
+  });
+});
+
+describe('uxp: motion off', () => {
+  it('marks the region and removes a closed message at once', () => {
+    configure({ motion: false });
+    toast('One');
+    nextFrame();
+    expect(region().classList).toContain('mm-notify-still');
+    closeButton('One').click();
+    expect(items()).toHaveLength(0);
+    expect(isOpen(region())).toBe(false);
+  });
+});
+
+describe('uxp: the env preset', () => {
+  it('turns on all four', () => {
+    configure({ env: 'uxp' });
+    toast('One');
+    nextFrame();
+    expect(region().className).toBe(
+      'mm-notify-region mm-notify-uxp mm-notify-still'
+    );
+    expect(region().hasAttribute('popover')).toBe(false);
+    expect(region().querySelector('.mm-notify-close')!.tagName).toBe('DIV');
+  });
+
+  it('lets an option in the same call win', () => {
+    configure({ env: 'uxp', buttons: 'button' });
+    toast('One');
+    nextFrame();
+    expect(closeButton('One').tagName).toBe('BUTTON');
+    expect(region().hasAttribute('popover')).toBe(false);
+  });
+});
+
+describe('uxp: no childElementCount', () => {
+  it('trims a log and closes the popover by children.length', () => {
+    const count = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'childElementCount'
+    );
+    Object.defineProperty(Element.prototype, 'childElementCount', {
+      configurable: true,
+      get: () => undefined,
+    });
+    try {
+      configure({ logLines: 2 });
+      const job = toast('Job');
+      for (const line of ['a', 'b', 'c']) job.log(line);
+      nextFrame();
+      expect(
+        [...document.querySelectorAll('.mm-notify-log > div')].map(
+          (row) => row.textContent
+        )
+      ).toEqual(['b', 'c']);
+      job.close();
+      vi.advanceTimersByTime(350);
+      expect(isOpen(region())).toBe(false);
+    } finally {
+      if (count)
+        Object.defineProperty(Element.prototype, 'childElementCount', count);
+    }
   });
 });

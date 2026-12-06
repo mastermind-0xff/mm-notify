@@ -20,6 +20,12 @@ export interface ToastOptions {
   readonly timeoutMs?: number;
   /** The close button's label. Default: `configure({ closeLabel })`. */
   readonly closeLabel?: string;
+  /**
+   * Where its stack lives: one stack per container, made on its first message.
+   * Default: the page's body. A modal dialog (or an Adobe UXP dialog, a window of
+   * its own) shows the messages put in it.
+   */
+  readonly container?: Element;
 }
 
 /**
@@ -113,15 +119,35 @@ function icon(kind: ToastKind): SVGElement {
   return svg;
 }
 
+/**
+ * A `<button>`, or with `configure({ buttons: 'div' })` a `<div role="button">` that
+ * Enter and Space press as they press a button (Enter on its press, Space on its release).
+ */
 function makeButton(className: string, click: () => void): HTMLElement {
-  const button = shape('button', { type: 'button', class: className }, true);
+  const div = config.buttons === 'div';
+  const button =
+    div ?
+      shape('div', { role: 'button', tabindex: '0', class: className }, true)
+    : shape('button', { type: 'button', class: className }, true);
   button.addEventListener('click', click);
+  if (div) {
+    button.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') click();
+      // No page scroll for Space.
+      if (event.key === ' ' || event.key === 'Enter') event.preventDefault();
+    });
+    button.addEventListener('keyup', (event) => {
+      if (event.key === ' ') click();
+    });
+  }
   return button;
 }
 
 /** A message: its handle, with what the package needs (not part of the API). */
 interface Shown extends ToastHandle {
   readonly item: HTMLElement;
+  /** Its stack: made again at its frame if its region left the page. */
+  stack: Stack;
   /** Starts or stops its timer, for what holds it now. */
   readonly sync: () => void;
   /** When its timer closes it (`performance.now()`); `Infinity` while it doesn't run. */
@@ -139,52 +165,68 @@ interface Shown extends ToastHandle {
   readonly arrived: () => void;
 }
 
+/**
+ * A stack of messages in one container (the page's body unless a message says
+ * otherwise): its region, its live list, its clear-all button.
+ */
+interface Stack {
+  readonly container: Element;
+  readonly region: HTMLElement;
+  /** The live region: only messages, or the button below would be read out as one. */
+  readonly list: HTMLElement;
+  readonly clearAll: HTMLElement;
+  /** A popover opened after the region is above it (see `order`). */
+  under: boolean;
+}
+
 /** What is on screen or about to be, oldest first. */
 let shown: Shown[] = [];
 /** The z-index of the newest message in a stack that grows downwards. */
 let depth = 0;
 
-let region: HTMLElement | undefined;
-/** The live region: only messages, or the button below would be read out as one. */
-let list!: HTMLElement;
-let clearAll!: HTMLElement;
-/** Watches the list and each message, for the fades. */
-let watch: ResizeObserver | undefined;
-/** A popover opened after the region is above it (see `order`). */
-let under = false;
 /**
- * Where the focus came into the region from: the page's element (or none). Moving
+ * Watches every list and each message, for the fades: a message's list is its parent
+ * (on the page: the observer reports what is on it).
+ */
+let watch: ResizeObserver | undefined;
+
+/** The stacks by container, each created on its container's first message. */
+const stacks = new Map<Element, Stack>();
+/**
+ * Where the focus came into a region from: the page's element (or none). Moving
  * within the region, from message to message, keeps it.
  */
 let origin: HTMLElement | null = null;
 
 /** A bottom position: `--notify-flow: column-reverse` shows the DOM upside down. */
-const reversed = (): boolean =>
+const reversed = (list: HTMLElement): boolean =>
   getComputedStyle(list).flexDirection === 'column-reverse';
 
 /**
  * Fades the edges of the list that have messages beyond them (CSS `.mm-notify-above`
  * and `.mm-notify-below`). On scrolling, and when the list or a message changes size.
  */
-function edges(): void {
+function edges(list: HTMLElement): void {
   const { scrollTop, scrollHeight, clientHeight } = list;
   const end = scrollHeight - clientHeight;
   // A bottom position scrolls from its bottom: 0 there, negative upwards.
-  const top = reversed() ? scrollTop + end : scrollTop;
+  const top = reversed(list) ? scrollTop + end : scrollTop;
   list.classList.toggle('mm-notify-above', top > 1);
   list.classList.toggle('mm-notify-below', top < end - 1);
 }
 
 /**
- * The top layer stacks by opening order: a popover opened after the region is above
+ * The top layer stacks by opening order: a popover opened after a region is above
  * it. Told before any popover opens or closes (on `window`, capturing: the event
  * doesn't bubble). Browsers without popover never send it.
  */
 function order(event: ToggleEvent): void {
   const target = event.target as Element;
-  if (target === region) under = false;
-  else if (event.newState === 'open' && target.hasAttribute('popover'))
-    under = true;
+  for (const stack of stacks.values()) {
+    if (target === stack.region) stack.under = false;
+    else if (event.newState === 'open' && target.hasAttribute('popover'))
+      stack.under = true;
+  }
 }
 
 /**
@@ -192,73 +234,115 @@ function order(event: ToggleEvent): void {
  * `display: flex` while closed, so the messages stay as they are; what a browser
  * may lose on the way comes back: the focus (moved out on closing) and the scroll.
  */
-function raise(): void {
-  if (!under) return;
+function raise(stack: Stack): void {
+  if (!stack.under) return;
   const { activeElement } = document;
-  const { scrollTop } = list;
+  const { scrollTop } = stack.list;
   const from = origin;
-  setOpen(false);
-  setOpen(true);
-  list.scrollTop = scrollTop;
+  setOpen(stack, false);
+  setOpen(stack, true);
+  stack.list.scrollTop = scrollTop;
   if (document.activeElement !== activeElement)
     (activeElement as HTMLElement | null)?.focus({ preventScroll: true });
   origin = from; // the focus given back came from nowhere
 }
 
-function showClearAll(): void {
+function showClearAll({ clearAll, container }: Stack): void {
   clearAll.classList.toggle(
     OUT,
-    !config.clearAllFrom || shown.length < config.clearAllFrom
+    !config.clearAllFrom ||
+      shown.filter((entry) => entry.stack.container === container).length <
+        config.clearAllFrom
   );
   // Only a new label (`configure`): a new text node is a change the browser lays out.
   if (clearAll.textContent !== config.clearAllLabel)
     clearAll.textContent = config.clearAllLabel;
 }
 
-/** The region, created once, so screen readers notice what's added to its list later. */
-function ownRegion(): void {
-  if (region?.isConnected) return;
+/**
+ * The container's stack, created once, so screen readers notice what's added to its
+ * list later. A stack whose region left the page (its container closed, or the page
+ * emptied) is dropped: what was in it is gone (closed), what waits for its frame isn't.
+ */
+function ownStack(container: Element): Stack {
+  for (const [key, stack] of stacks) {
+    if (stack.region.isConnected) continue;
+    stacks.delete(key);
+    watch?.unobserve(stack.list);
+    // A container put back (a dialog opened again) shows no closed messages.
+    stack.region.remove();
+    shown = shown.filter((entry) => {
+      const gone = entry.stack === stack && !!entry.item.parentElement;
+      if (gone) entry.end();
+      return !gone;
+    });
+  }
+  const live = stacks.get(container);
+  if (live) return live;
   injectStyles();
-  // Taken out of the page: what was in it is gone (closed), what waits for its frame isn't.
-  shown = shown.filter((entry) => {
-    if (entry.item.parentElement) entry.end();
-    return !entry.item.parentElement;
-  });
-  region = shape('div', { class: 'mm-notify-region', popover: 'manual' }, true);
-  list = shape('div', { class: 'mm-notify-list', 'aria-live': 'polite' }, true);
-  clearAll = makeButton('mm-notify-clear', () => {
-    close(...shown);
-  });
-  showClearAll();
-  region.append(list, clearAll);
-  document.body.append(region);
-  list.addEventListener('scroll', edges);
-  // Where the focus comes in from, not where it moves within: back there (see `close`).
-  region.addEventListener('focusin', ({ relatedTarget }) => {
-    if (!region?.contains(relatedTarget as Node | null))
-      origin = relatedTarget as HTMLElement | null;
+  const fixed = config.layer === 'fixed';
+  const region = shape(
+    'div',
+    {
+      class: `mm-notify-region${config.compat === 'uxp' ? ' mm-notify-uxp' : ''}${config.motion ? '' : ' mm-notify-still'}`,
+      ...(fixed ? {} : { popover: 'manual' }),
+    },
+    true
+  );
+  const list = shape(
+    'div',
+    { class: 'mm-notify-list', 'aria-live': 'polite' },
+    true
+  );
+  const clearAll = makeButton('mm-notify-clear', () => {
+    close(...shown.filter((entry) => entry.stack === stack));
   });
   // The list changes size with the window, a message as it grows or shrinks: what is
   // beyond an edge with either. Too old a browser: no fades, nothing hidden by one.
-  watch?.disconnect();
   try {
-    (watch ??= new ResizeObserver(edges)).observe(list);
+    (watch ??= new ResizeObserver((records) => {
+      const lists = new Set(
+        records.map(({ target }) => target.closest('.mm-notify-list'))
+      );
+      for (const one of lists) if (one) edges(one as HTMLElement);
+    })).observe(list);
   } catch {
     // See above.
   }
+  const stack: Stack = {
+    container,
+    region,
+    list,
+    clearAll,
+    under: false,
+  };
+  stacks.set(container, stack);
+  showClearAll(stack);
+  region.append(list, clearAll);
+  container.append(region);
+  list.addEventListener('scroll', () => {
+    edges(list);
+  });
+  // Where the focus comes in from, not where it moves within: back there (see `close`).
+  region.addEventListener('focusin', ({ relatedTarget }) => {
+    if (!region.contains(relatedTarget as Node | null))
+      origin = relatedTarget as HTMLElement | null;
+  });
   // The same listener is added once.
-  addEventListener('beforetoggle', order, true);
+  if (!fixed) addEventListener('beforetoggle', order, true);
+  return stack;
 }
 
 /**
  * Opens or closes the popover. Older browsers have no popover: the region stays
  * a plain fixed element, which only loses the top layer. The first browsers with
  * one throw when asked for the state it is already in, and all do for a region
- * taken out of the page: nothing to do then either.
+ * taken out of the page: nothing to do then either. A fixed layer has none.
  */
-function setOpen(open: boolean): void {
+function setOpen({ region }: Stack, open: boolean): void {
+  if (!region.hasAttribute('popover')) return;
   try {
-    region?.togglePopover(open);
+    region.togglePopover(open);
   } catch {
     // See above.
   }
@@ -276,14 +360,24 @@ function giveBack(): void {
   try {
     keys = !!document.activeElement?.matches(':focus-visible');
   } catch {
-    // Too old a browser for `:focus-visible`: in place.
+    // Too old a browser for `:focus-visible` (and Adobe UXP): in place.
   }
   if (origin?.isConnected) origin.focus({ preventScroll: !keys });
 }
 
+/** Takes closed messages out of the page; their stack's popover closes when empty. */
+function drop(boxes: readonly { item: HTMLElement; stack: Stack }[]): void {
+  for (const { item, stack } of boxes) {
+    item.remove();
+    watch?.unobserve(item);
+    if (!stack.list.children.length) setOpen(stack, false);
+  }
+}
+
 /**
- * Closes these messages: one, or every one for Clear all. All of them at once, the
- * page read before it is changed, so the browser lays it out twice, not twice for each.
+ * Closes these messages: one, or every one of a stack for Clear all. All of them at
+ * once, the page read before it is changed, so the browser lays it out twice, not
+ * twice for each.
  */
 function close(...entries: Shown[]): void {
   const going = entries.filter((entry) => shown.includes(entry));
@@ -291,42 +385,47 @@ function close(...entries: Shown[]): void {
   const oldest = shown[0];
   shown = shown.filter((entry) => !going.includes(entry));
   for (const entry of going) entry.end();
-  showClearAll();
+  const touched = new Set(going.map(({ stack }) => stack));
+  for (const stack of touched) showClearAll(stack);
   // The focus in one, or on a Clear all that goes with them (its own click, or too few
   // messages left for it).
   const { activeElement } = document;
   if (
     going.some(({ item }) => item.contains(activeElement)) ||
-    (activeElement === clearAll && clearAll.classList.contains(OUT))
+    [...touched].some(
+      ({ clearAll }) =>
+        activeElement === clearAll && clearAll.classList.contains(OUT)
+    )
   )
     giveBack();
-  // A transition starts from the current value. Max-height's is far above the height,
-  // and the box wouldn't shrink until it got there; while growing, the browser doesn't
-  // transition from the animation's values. So first what each box is now, applied.
-  const boxes = going.map(({ item }) => {
-    const now = getComputedStyle(item);
-    return {
-      item,
-      zIndex: item.style.zIndex,
-      now: `animation:none;max-height:${now.height};padding-block:${now.paddingBlock};margin-bottom:${now.marginBottom};opacity:${now.opacity};transform:${now.transform}`,
-    };
-  });
-  for (const { item, now } of boxes) item.style.cssText = now;
-  // The first read lays them out, the others find it done.
-  for (const { item } of boxes) item.getBoundingClientRect();
-  for (const { item, zIndex } of boxes) {
-    item.style.cssText = `z-index:${zIndex}`;
-    item.classList.add(OUT);
-  }
-  // The CSS transition is 0.3s from the next frame, and reduced motion drops it. A
-  // little longer, or a late frame leaves the last pixels to drop at the removal.
-  setTimeout(() => {
-    for (const { item } of boxes) {
-      item.remove();
-      watch?.unobserve(item);
+  if (!config.motion) {
+    drop(going);
+  } else {
+    // A transition starts from the current value. Max-height's is far above the height,
+    // and the box wouldn't shrink until it got there; while growing, the browser doesn't
+    // transition from the animation's values. So first what each box is now, applied.
+    const boxes = going.map(({ item, stack }) => {
+      const now = getComputedStyle(item);
+      return {
+        item,
+        stack,
+        zIndex: item.style.zIndex,
+        now: `animation:none;max-height:${now.height};padding-block:${now.paddingBlock};margin-bottom:${now.marginBottom};opacity:${now.opacity};transform:${now.transform}`,
+      };
+    });
+    for (const { item, now } of boxes) item.style.cssText = now;
+    // The first read lays them out, the others find it done.
+    for (const { item } of boxes) item.getBoundingClientRect();
+    for (const { item, zIndex } of boxes) {
+      item.style.cssText = `z-index:${zIndex}`;
+      item.classList.add(OUT);
     }
-    if (!list.childElementCount) setOpen(false);
-  }, 350);
+    // The CSS transition is 0.3s from the next frame, and reduced motion drops it. A
+    // little longer, or a late frame leaves the last pixels to drop at the removal.
+    setTimeout(() => {
+      drop(boxes);
+    }, 350);
+  }
   // The oldest went: the next one's time, when sequential.
   if (config.sequential && shown[0] !== oldest) shown[0]?.sync();
 }
@@ -347,25 +446,33 @@ function arrive(): void {
   const entries = arriving.filter(({ item }) => !item.classList.contains(OUT));
   arriving = [];
   if (!entries.length) return;
-  ownRegion();
-  // The start of the stack, where `--notify-flow` puts it.
-  for (const { item } of entries) list.prepend(item);
-  setOpen(true); // an earlier toast's removal may have closed it since
+  // Each into its stack (made again if its region left the page meanwhile), at the
+  // start, where `--notify-flow` puts it.
+  for (const entry of entries) {
+    entry.stack = ownStack(entry.stack.container);
+    entry.stack.list.prepend(entry.item);
+  }
+  const touched = new Set(entries.map(({ stack }) => stack));
+  // An earlier toast's removal may have closed it since.
+  for (const stack of touched) setOpen(stack, true);
   // What each grows to, moving the stack smoothly: CSS can't animate to `auto`.
   const heights = entries.map(({ item }) => item.scrollHeight);
   for (const entry of entries) entry.arrived();
   // A glow falls downwards, so the lower message must paint over the upper. Prepending
   // gives that in `column`; `column-reverse` shows the DOM upside down, so it needs this.
-  const up = reversed();
+  const up = new Map(
+    [...touched].map((stack) => [stack, reversed(stack.list)])
+  );
   // The newest in sight, unless someone is in the list: the keyboard, whose focus stays
   // in sight, or the pointer, which would find another message under it (and close
   // that one with the click it was about to make).
-  if (!list.matches(':hover') && !list.contains(document.activeElement))
-    list.scrollTop = 0;
+  for (const { list } of touched)
+    if (!list.matches(':hover') && !list.contains(document.activeElement))
+      list.scrollTop = 0;
   entries.forEach((entry, at) => {
-    const { item } = entry;
+    const { item, stack } = entry;
     item.style.setProperty('--mm-notify-height', `${String(heights[at])}px`);
-    if (up) item.style.zIndex = String(++depth);
+    if (up.get(stack)) item.style.zIndex = String(++depth);
     watch?.observe(item);
     entry.sync();
   });
@@ -382,17 +489,18 @@ export function toast(
   kind: ToastKind = 'neutral',
   options: ToastOptions = {}
 ): ToastHandle {
-  if (text) {
-    ownRegion();
-    raise();
-  }
+  const container = options.container ?? document.body;
+  const stack = text ? ownStack(container) : undefined;
+  if (stack) raise(stack);
   const ms = options.timeoutMs ?? config.durations[kind];
   // A message with a progress bar is work in progress, never shared with other work.
   const same =
     text && !config.repeats ?
       shown.find(
         (e) =>
-          e.key === `${kind} ${text}` && !e.item.querySelector('.mm-notify-bar')
+          e.key === `${kind} ${text}` &&
+          e.stack === stack &&
+          !e.item.querySelector('.mm-notify-bar')
       )
     : undefined;
   if (same) {
@@ -406,6 +514,12 @@ export function toast(
   const button = makeButton('mm-notify-close', () => {
     close(entry);
   });
+  // The cross as an SVG where pseudo-elements don't turn (Adobe UXP).
+  if (config.compat === 'uxp') {
+    const cross = shape('svg', { viewBox: '0 0 20 20', 'aria-hidden': 'true' });
+    cross.append(shape('path', { d: 'M3 3l14 14M3 17 17 3' }));
+    button.append(cross);
+  }
   item.append(svg, message, button);
   let bar: HTMLElement | undefined;
   let lines: HTMLElement | undefined;
@@ -507,7 +621,7 @@ export function toast(
       // At its end before the new lines (or all of them are new): the first new line
       // starts in sight. Read here, not at the line: until the frame, a reader may scroll up.
       if (lines && logged) {
-        const first = lines.children[lines.childElementCount - logged];
+        const first = lines.children[lines.children.length - logged];
         if (
           !first ||
           first.getBoundingClientRect().top <=
@@ -534,6 +648,8 @@ export function toast(
   let end!: () => void;
   const entry: Shown = {
     item,
+    // Never shown without one (an empty text returns first, closed).
+    stack: stack ?? ({ container } as Stack),
     sync() {
       clearTimeout(timer);
       entry.due = Infinity;
@@ -644,7 +760,7 @@ export function toast(
       // At its end (or new), its frame keeps it there, the newest in sight (`grow`).
       logged += 1;
       // At least the newest: 0 or less would empty it, and below 0 never stop.
-      while (lines.childElementCount > Math.max(1, config.logLines))
+      while (lines.children.length > Math.max(1, config.logLines))
         lines.firstElementChild?.remove();
       return changed();
     },
@@ -666,8 +782,8 @@ export function toast(
   hold('focusin', 1);
   hold('focusout', -1);
 
-  showClearAll();
-  setOpen(true);
+  showClearAll(entry.stack);
+  setOpen(entry.stack, true);
   if (!arriving.length) requestAnimationFrame(arrive);
   arriving.push(entry);
   return entry;

@@ -32,6 +32,23 @@ describe('configure', () => {
     expect(config.durations.success).toBe(5000);
   });
 
+  it('has the browser defaults for the UXP options', () => {
+    expect(config.layer).toBe('popover');
+    expect(config.compat).toBe('none');
+    expect(config.buttons).toBe('button');
+    expect(config.motion).toBe(true);
+    expect(config).not.toHaveProperty('env');
+  });
+
+  it('sets the four with env uxp, an option beside it winning', () => {
+    configure({ env: 'uxp', motion: true });
+    expect(config.layer).toBe('fixed');
+    expect(config.compat).toBe('uxp');
+    expect(config.buttons).toBe('div');
+    expect(config.motion).toBe(true);
+    expect(config).not.toHaveProperty('env');
+  });
+
   it('pollutes no prototype with options parsed from JSON', () => {
     configure(
       JSON.parse(

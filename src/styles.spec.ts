@@ -140,6 +140,45 @@ describe('notify.css', () => {
     expect(code).not.toMatch(/--notify-[\w-]+\s*:/);
   });
 
+  it('keeps the default rules as they were: the UXP ones apply only under their class', () => {
+    expect(rule('.mm-notify-region')).toContain(
+      'inset: var(--notify-top, 1rem)'
+    );
+    expect(rule('.mm-notify-region')).toContain(
+      'width: var(--notify-width, min(32rem, calc(100vw - 2rem)))'
+    );
+    expect(rule('.mm-notify')).toContain('gap: 0.75rem');
+    const rest = code.split('.mm-notify-region.mm-notify-uxp {')[1]!;
+    for (const [, selectors] of rest.matchAll(/(?:^|\})\s*([^{}@]+)\{/g))
+      for (const one of selectors!.split(','))
+        expect(one.trim()).toMatch(
+          /^\.mm-notify-(region\.mm-notify-)?(uxp|still)\b/
+        );
+  });
+
+  it('draws in UXP without inset, min(), gap or a scaled fill', () => {
+    const uxp = rule('.mm-notify-region.mm-notify-uxp');
+    for (const side of ['top', 'right', 'bottom', 'left'])
+      expect(uxp).toContain(`${side}: var(--notify-${side},`);
+    expect(uxp).not.toMatch(/inset|min\(/);
+    expect(rule('.mm-notify-uxp .mm-notify')).toContain('gap: 0');
+    expect(own('.mm-notify-uxp .mm-notify-bar::after')).toContain(
+      'width: calc(var(--mm-notify-value, 0) * 100%)'
+    );
+    expect(own('.mm-notify-uxp .mm-notify-bar::after')).toContain(
+      'transform: none'
+    );
+  });
+
+  it('moves nothing with motion off, a bar of unknown amount still', () => {
+    expect(code).toMatch(
+      /\.mm-notify-still \.mm-notify,[^{]*\{\s*animation: none;\s*transition: none;/
+    );
+    expect(
+      rule('.mm-notify-still .mm-notify-bar:not([aria-valuenow])::after')
+    ).toContain('right: 0');
+  });
+
   it('has what browsers without popover need', () => {
     expect(code, 'nesting').not.toMatch(/&/);
     expect(code, 'translate').not.toMatch(/(^|[\s;{])translate\s*:/);

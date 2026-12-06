@@ -19,7 +19,7 @@ const root = resolve(import.meta.dirname, '..');
 // The package loads on first use, so its size is a guard rather than a hard limit: it
 // only catches accidental growth, and is raised on purpose when a feature earns it. The
 // eager check runs on every page: that budget is the real one.
-const BUDGETS = { package: 5000, eager: 200 };
+const BUDGETS = { package: 6000, eager: 200 };
 const problems = [];
 
 const bundle = (contents, options = {}) =>
